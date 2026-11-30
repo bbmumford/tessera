@@ -14,28 +14,52 @@ import (
 )
 
 // Admit judges whether s may be attached to r, the rule AttachSession applies once a session
-// is found, live and not native. It answers nil, or the first refusal of:
-//   - ErrAudienceRoot: s.AudienceRoot is empty or is not the registrable root the Manager's
-//     DomainResolver answers for r's host, or the resolver answers none;
-//   - ErrPartitionMismatch: the request's partition (Config.PartitionFromContext) is empty or
-//     is not s.Partition;
+// is found, live and not native: AdmitSession with this Manager's DomainResolver, Config.App
+// and Config.PartitionFromContext. A Manager always judges the request's partition, so one
+// built with no PartitionFromContext admits no session. Its consumers are AttachSession and
+// any reader of a session this Manager's store holds that serves an HTTP request and must
+// apply the same rule.
+func (m *Manager) Admit(r *http.Request, s *Session) error {
+	return AdmitSession(r, s, AdmitRule{Domains: m.domains, App: m.app, PartitionFromContext: m.partition})
+}
+
+// AdmitRule is what AdmitSession judges a session against. Domains is the reader's own
+// cookie roots and App the application it serves, in the spelling SessionRules.AllowedApps
+// names. PartitionFromContext answers the partition the request names; nil skips that check,
+// for a reader whose request names no partition apart from the session's own (a cookie reader
+// whose proved partition is the session record's).
+type AdmitRule struct {
+	Domains              DomainResolver
+	App                  string
+	PartitionFromContext func(context.Context) string
+}
+
+// AdmitSession judges whether s may be used for r under rule. It answers nil, or the first
+// refusal of:
+//   - ErrAudienceRoot: rule.Domains is nil, or s.AudienceRoot is empty or is not the
+//     registrable root rule.Domains answers for r's host, or it answers none;
+//   - ErrPartitionMismatch: rule.PartitionFromContext is set and answers an empty partition
+//     or one other than s.Partition;
 //   - ErrSecondFactorRequired: s.RequireMFA is set and s.SecondFactor is not;
 //   - ErrProviderNotAllowed: s.AllowedProviders is non-empty and does not hold s.Provider;
-//   - ErrAppNotAllowed: s.AllowedApps is non-empty and does not hold the Manager's Config.App.
+//   - ErrAppNotAllowed: s.AllowedApps is non-empty and does not hold rule.App.
 //
 // Each refusal fails closed: a session that cannot be shown to belong to the request is not
-// attached. Its consumers are AttachSession and any reader of a session this Manager's store
-// holds that serves an HTTP request and must apply the same rule.
-func (m *Manager) Admit(r *http.Request, s *Session) error {
-	if r == nil || s == nil {
+// used. Its consumers are Manager.Admit and the cookie readers that hold a session read from
+// a store and no Manager, which must stop accepting a session at the same instant the
+// Manager's AttachSession does.
+func AdmitSession(r *http.Request, s *Session, rule AdmitRule) error {
+	if r == nil || s == nil || rule.Domains == nil {
 		return ErrAudienceRoot
 	}
-	root, err := m.domains.RootDomainForHost(r.Host)
+	root, err := rule.Domains.RootDomainForHost(r.Host)
 	if err != nil || !sameRoot(root, s.AudienceRoot) {
 		return ErrAudienceRoot
 	}
-	if p := m.partition(r.Context()); p == "" || p != s.Partition {
-		return ErrPartitionMismatch
+	if rule.PartitionFromContext != nil {
+		if p := rule.PartitionFromContext(r.Context()); p == "" || p != s.Partition {
+			return ErrPartitionMismatch
+		}
 	}
 	if s.RequireMFA && !s.SecondFactor {
 		return ErrSecondFactorRequired
@@ -43,7 +67,7 @@ func (m *Manager) Admit(r *http.Request, s *Session) error {
 	if len(s.AllowedProviders) > 0 && !holds(s.AllowedProviders, s.Provider) {
 		return ErrProviderNotAllowed
 	}
-	if len(s.AllowedApps) > 0 && !holds(s.AllowedApps, m.app) {
+	if len(s.AllowedApps) > 0 && !holds(s.AllowedApps, rule.App) {
 		return ErrAppNotAllowed
 	}
 	return nil
