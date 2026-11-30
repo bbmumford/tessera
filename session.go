@@ -43,12 +43,17 @@ var ErrPartitionRequired = errors.New("tessera: partition is required")
 // handle proves nothing alone; it selects the record for a caller a token already proved. The
 // store sets it at creation, ignoring any value the caller supplies, and replaces it together with
 // the key at every rotation, so nothing that named the old session names the new one.
+//
+// AudienceRoot is the registrable root of the domain the session's cookie is set on, and
+// AllowedApps, AllowedProviders and RequireMFA are the rules its partition set on it; creation
+// fills all four (Manager.MintWith, Manager.CreateAppSessionWith, Config.Policy) and
+// Manager.Admit refuses the session at a request they do not admit.
 type Session struct {
 	ID               string
 	Handle           string
 	Subject          string
 	Partition        string // required: Create refuses an empty one
-	AudienceRoot     string // eTLD+1 for app-local sessions; empty for central
+	AudienceRoot     string // the registrable root of the domain its cookie is set on (Admit)
 	Provider         string // auth provider (email/github/google/msft/…)
 	IssuedAt         time.Time
 	ExpiresAt        *time.Time // nil ⇒ MaxAge semantics

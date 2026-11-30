@@ -20,12 +20,14 @@ const sessionCtxKey ctxKey = "tessera_session"
 // contexts this package populated without importing the unexported key.
 func SessionCtxKey() ctxKey { return sessionCtxKey }
 
-// AttachSession validates the request's session cookie and, when it names a live unexpired session,
-// attaches that session to the request context and soft-touches its LastUsedAt (without extending
-// expiry). A missing/invalid cookie, an unknown session, an expired one, or one minted for a native
-// app all fall through to next
-// with no session attached — never an error to the client. Diagnostic detail goes to the Manager's
-// optional Logf.
+// AttachSession validates the request's session cookie and, when it names a live unexpired session
+// that Admit admits for the request, attaches that session to the request context and soft-touches
+// its LastUsedAt (without extending expiry). A missing/invalid cookie, an unknown session, an
+// expired one, one minted for a native app, and one Admit refuses (an audience root that is not the
+// request host's, a partition that is not the request's, a second factor it requires and was not
+// minted with, a provider or an application its partition does not allow) all fall through to next
+// with no session attached and nothing touched — never an error to the client. Diagnostic detail
+// goes to the Manager's optional Logf.
 func (m *Manager) AttachSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(m.cookieName)
@@ -49,6 +51,11 @@ func (m *Manager) AttachSession(next http.Handler) http.Handler {
 		// by a cookie, so a cookie carrying its key attaches nothing.
 		if sess.Native {
 			m.logf("attach: native session by cookie path=%s", r.URL.Path)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if err := m.Admit(r, sess); err != nil {
+			m.logf("attach: refused path=%s reason=%v", r.URL.Path, err)
 			next.ServeHTTP(w, r)
 			return
 		}

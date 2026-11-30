@@ -116,7 +116,50 @@ type Config struct {
 	Now func() time.Time
 	// Logf is an optional diagnostic sink for the attach middleware; nil ⇒ silent.
 	Logf func(string, ...any)
+	// App names the application this Manager attaches sessions at, in the spelling a
+	// partition's policy names applications (SessionRules.AllowedApps). AttachSession
+	// refuses a session whose AllowedApps is non-empty and does not hold it, so ""
+	// attaches only sessions no partition restricted to applications.
+	App string
+	// Policy answers, at every session creation, the rules the session's partition sets
+	// on it (SessionRules), which the creation stores on the session. A failed answer
+	// refuses the creation and nothing is stored. Nil stores no restriction.
+	Policy SessionPolicy
 }
+
+// SessionRules are what a partition's policy sets on each session minted into it:
+// the applications and sign-in providers it may be used with (empty restricts
+// nothing on that axis) and whether it must have been minted by a sign-in that
+// completed a second factor.
+type SessionRules struct {
+	AllowedApps      []string
+	AllowedProviders []string
+	RequireMFA       bool
+}
+
+// SessionPolicy reads a partition's SessionRules. Its consumer is the Manager's
+// creation of every session; its implementation is the host's, over wherever the
+// partition's sign-in policy is stored.
+type SessionPolicy interface {
+	SessionRules(ctx context.Context, partition string) (SessionRules, error)
+}
+
+// The refusals Admit answers, each naming the session field it judged.
+var (
+	// ErrAudienceRoot: the session's AudienceRoot is empty or is not the registrable
+	// root of the request's host.
+	ErrAudienceRoot = errors.New("tessera: the session's audience root is not the request host's")
+	// ErrPartitionMismatch: the request names no partition, or one other than the
+	// session's.
+	ErrPartitionMismatch = errors.New("tessera: the session's partition is not the request's")
+	// ErrSecondFactorRequired: the session requires a second factor and its sign-in
+	// completed none.
+	ErrSecondFactorRequired = errors.New("tessera: the session requires a second factor it was not minted with")
+	// ErrProviderNotAllowed: the session's provider is not among its AllowedProviders.
+	ErrProviderNotAllowed = errors.New("tessera: the session's provider is not allowed")
+	// ErrAppNotAllowed: the Manager's App is not among the session's AllowedApps.
+	ErrAppNotAllowed = errors.New("tessera: the session is not allowed at this application")
+)
 
 // Manager owns the HTTP cookie/session lifecycle over an injected SessionStore. Every dependency
 // (store, domain resolver, partition axis, clock, logger) is supplied at construction — no package-global
@@ -130,6 +173,8 @@ type Manager struct {
 	defaultTTL   int
 	now          func() time.Time
 	logf         func(string, ...any)
+	app          string
+	policy       SessionPolicy
 }
 
 // NewManager validates the config and returns a Manager. It errors when Store, Domains, or a
@@ -152,6 +197,8 @@ func NewManager(c Config) (*Manager, error) {
 		defaultTTL:   c.DefaultMaxAgeSeconds,
 		now:          c.Now,
 		logf:         c.Logf,
+		app:          c.App,
+		policy:       c.Policy,
 	}
 	if m.defaultTTL <= 0 {
 		m.defaultTTL = 86400 * 30 // 30 days
@@ -288,9 +335,13 @@ func (m *Manager) MintWithMeta(w http.ResponseWriter, r *http.Request, subject, 
 
 // MintWith is the one cookie mint Mint and MintWithMeta run: it stores a's subject, provider,
 // partition, PartitionVia and client metadata with the Manager's clock and the options' lifetime,
-// and issues the cookie scoped to the request's validated root domain. a's MaxAgeSeconds and
-// creation marks are not read: the cookie's lifetime is the options', and a browser session carries
-// neither mark at its mint. An empty partition is refused by the store and no cookie is set.
+// and issues the cookie scoped to the request's validated root domain. The session's AudienceRoot
+// is the allowed root the cookie's domain falls within, and its AllowedApps, AllowedProviders and
+// RequireMFA are the partition's rules (Config.Policy), read before anything is stored: a failed
+// read, or a provider those rules do not allow, refuses the mint. a's MaxAgeSeconds, AudienceRoot
+// and creation marks are not read: the cookie's lifetime and domain are the options', and a browser
+// session carries neither mark at its mint. An empty partition is refused by the store and no
+// cookie is set.
 func (m *Manager) MintWith(w http.ResponseWriter, r *http.Request, a AppSession, opts *Options) (string, error) {
 	domain, err := m.deriveDomain(r)
 	if err != nil {
@@ -300,18 +351,30 @@ func (m *Manager) MintWith(w http.ResponseWriter, r *http.Request, a AppSession,
 	if err := m.checkDomain(r, eff.Domain); err != nil {
 		return "", err
 	}
+	audience, err := m.rootCovering(eff.Domain)
+	if err != nil {
+		return "", err
+	}
+	rules, err := m.rules(r.Context(), a.Partition, a.Provider)
+	if err != nil {
+		return "", err
+	}
 	now := m.now()
 	s := &Session{
-		Subject:      a.Subject,
-		Provider:     a.Provider,
-		Partition:    a.Partition,
-		PartitionVia: a.PartitionVia,
-		IssuedAt:     now,
-		LastUsedAt:   now,
-		ExpiresAt:    m.expiry(eff.MaxAgeSeconds),
-		Browser:      a.Browser,
-		DeviceType:   a.DeviceType,
-		Platform:     a.Platform,
+		Subject:          a.Subject,
+		Provider:         a.Provider,
+		Partition:        a.Partition,
+		PartitionVia:     a.PartitionVia,
+		AudienceRoot:     audience,
+		AllowedApps:      rules.AllowedApps,
+		AllowedProviders: rules.AllowedProviders,
+		RequireMFA:       rules.RequireMFA,
+		IssuedAt:         now,
+		LastUsedAt:       now,
+		ExpiresAt:        m.expiry(eff.MaxAgeSeconds),
+		Browser:          a.Browser,
+		DeviceType:       a.DeviceType,
+		Platform:         a.Platform,
 	}
 	id, err := m.store.Create(r.Context(), s)
 	if err != nil {
@@ -364,10 +427,13 @@ func (m *Manager) CreateNativeAppSession(ctx context.Context, subject, provider,
 // AppSession is what CreateAppSessionWith mints: the fields a creator sets on a session with no
 // browser cookie. MaxAgeSeconds<=0 defaults to 30 days. SecondFactor and Native are the creation
 // marks CreateSecondFactorAppSession and CreateNativeAppSession set; PartitionVia is how the sign-in
-// chose Partition (Session.PartitionVia).
+// chose Partition (Session.PartitionVia). AudienceRoot is the registrable root of the domain the
+// creator sets the session's cookie on, one of the Manager's AllowedRoots; empty takes the
+// Manager's only allowed root.
 type AppSession struct {
 	Subject, Provider, Partition, PartitionVia string
 	Browser, DeviceType, Platform              string
+	AudienceRoot                               string
 	MaxAgeSeconds                              int
 	SecondFactor, Native                       bool
 }
@@ -375,7 +441,10 @@ type AppSession struct {
 // CreateAppSessionWith is the one creation every CreateAppSession variant runs: it stores a, with
 // the Manager's clock and expiry, through the Store, which must be a LocalSessionStore, and returns
 // the session key and numeric id. The sign-in gateway calls it to record the partition rung beside
-// the partition.
+// the partition. The session's AudienceRoot is a.AudienceRoot, or the Manager's only allowed root
+// when a names none, and its AllowedApps, AllowedProviders and RequireMFA are the partition's rules
+// (Config.Policy); an audience root outside the allowed roots, none to take, a failed policy read
+// and a provider the rules do not allow each refuse the creation before anything is stored.
 func (m *Manager) CreateAppSessionWith(ctx context.Context, a AppSession) (sessionKey string, sessionID int64, err error) {
 	local, ok := m.store.(LocalSessionStore)
 	if !ok {
@@ -385,20 +454,32 @@ func (m *Manager) CreateAppSessionWith(ctx context.Context, a AppSession) (sessi
 	if maxAgeSeconds <= 0 {
 		maxAgeSeconds = 86400 * 30
 	}
+	audience, err := m.appAudienceRoot(a.AudienceRoot)
+	if err != nil {
+		return "", 0, err
+	}
+	rules, err := m.rules(ctx, a.Partition, a.Provider)
+	if err != nil {
+		return "", 0, err
+	}
 	now := m.now()
 	s := &Session{
-		Subject:      a.Subject,
-		Provider:     a.Provider,
-		Partition:    a.Partition,
-		PartitionVia: a.PartitionVia,
-		IssuedAt:     now,
-		LastUsedAt:   now,
-		ExpiresAt:    m.expiry(maxAgeSeconds),
-		Browser:      a.Browser,
-		DeviceType:   a.DeviceType,
-		Platform:     a.Platform,
-		SecondFactor: a.SecondFactor,
-		Native:       a.Native,
+		Subject:          a.Subject,
+		Provider:         a.Provider,
+		Partition:        a.Partition,
+		PartitionVia:     a.PartitionVia,
+		AudienceRoot:     audience,
+		AllowedApps:      rules.AllowedApps,
+		AllowedProviders: rules.AllowedProviders,
+		RequireMFA:       rules.RequireMFA,
+		IssuedAt:         now,
+		LastUsedAt:       now,
+		ExpiresAt:        m.expiry(maxAgeSeconds),
+		Browser:          a.Browser,
+		DeviceType:       a.DeviceType,
+		Platform:         a.Platform,
+		SecondFactor:     a.SecondFactor,
+		Native:           a.Native,
 	}
 	return local.CreateWithID(ctx, s)
 }

@@ -160,7 +160,7 @@ func TestLogoutAll_WipesTheSubjectInItsPartition(t *testing.T) {
 func TestAttachSession_AttachesLiveAndSoftTouches(t *testing.T) {
 	now := time.Unix(1000, 0)
 	m, store := testManager(t, now)
-	id, _ := store.Create(context.Background(), &Session{Subject: "u1", Partition: "acme"})
+	id, _ := store.Create(context.Background(), &Session{Subject: "u1", Partition: "acme", AudienceRoot: "example.com"})
 
 	// advance both clocks so the soft-touch is observable
 	later := time.Unix(2000, 0)

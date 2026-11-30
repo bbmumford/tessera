@@ -19,8 +19,8 @@ import (
 func TestCachingStoreHitsBehindAttachSession(t *testing.T) {
 	now := time.Now()
 	cache := NewCachingStore(NewMemStore(), time.Minute)
-	m := logoutManager(t, cache, nil, now)
-	key, err := cache.Create(context.Background(), &Session{Subject: "s", Partition: "p1"})
+	m := logoutManager(t, cache, func(context.Context) string { return "p1" }, now)
+	key, err := cache.Create(context.Background(), &Session{Subject: "s", Partition: "p1", AudienceRoot: "example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
