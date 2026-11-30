@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/bbmumford/tessera/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* AttachSession no longer attaches a session with no audience root, or any session for a Manager whose PartitionFromContext is unset or answers another partition; CreateAppSessionWith refuses a session naming no audience root on a Manager allowing several roots.
+
+### Features
+
+* a session records its cookie's registrable root and its partition's rules, and AttachSession attaches it only where they hold ([3774a09](https://github.com/bbmumford/tessera/commit/3774a098406a69376ef62b76088a3688a9440051))
+
 ## [0.3.0](https://github.com/bbmumford/tessera/compare/v0.2.0...v0.3.0) (2026-11-28)
 
 
