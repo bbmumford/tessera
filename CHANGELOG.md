@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/bbmumford/tessera/compare/v0.4.0...v0.5.0) (2026-11-30)
+
+
+### Features
+
+* AdmitSession judges a session for a request without a Manager, and Manager.Admit is built on it ([0f05745](https://github.com/bbmumford/tessera/commit/0f05745264c1d02c49c5d6fa395e749bccde88f6))
+
 ## [0.4.0](https://github.com/bbmumford/tessera/compare/v0.3.0...v0.4.0) (2026-11-30)
 
 
