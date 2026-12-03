@@ -7,7 +7,6 @@ package tessera
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -136,66 +135,6 @@ func TestADeleteByHandleEndsTheSession(t *testing.T) {
 				t.Fatalf("second DeleteByHandle err = %v; want ErrNotFound", err)
 			}
 		})
-	}
-}
-
-func TestInitSchemaGivesEveryOlderRowAHandle(t *testing.T) {
-	ctx := context.Background()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	if _, err := db.ExecContext(ctx, `CREATE TABLE tesseraSessions (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		sessionKey TEXT UNIQUE NOT NULL,
-		subject TEXT NOT NULL,
-		partition TEXT NOT NULL CHECK (partition <> ''),
-		audienceRoot TEXT NOT NULL DEFAULT '',
-		provider TEXT NOT NULL DEFAULT '',
-		issuedAt INTEGER NOT NULL DEFAULT 0,
-		expiresAt INTEGER,
-		lastUsedAt INTEGER NOT NULL DEFAULT 0,
-		browser TEXT NOT NULL DEFAULT '',
-		deviceType TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		allowedApps TEXT NOT NULL DEFAULT '[]',
-		allowedProviders TEXT NOT NULL DEFAULT '[]',
-		requireMfa INTEGER NOT NULL DEFAULT 0,
-		secondFactor INTEGER NOT NULL DEFAULT 0,
-		native INTEGER NOT NULL DEFAULT 0
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"k-one", "k-two"} {
-		if _, err := db.ExecContext(ctx, `INSERT INTO tesseraSessions (sessionKey, subject, partition) VALUES (?, 'u1', 'acme')`, k); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s := keyedSQLStore(t, db)
-	for i := 0; i < 2; i++ {
-		if err := s.InitSchema(ctx); err != nil {
-			t.Fatalf("InitSchema #%d: %v", i+1, err)
-		}
-	}
-	one, err := s.Get(ctx, "k-one")
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	two, _ := s.Get(ctx, "k-two")
-	if !strings.HasPrefix(one.Handle, handlePrefix) || one.Handle == two.Handle {
-		t.Fatalf("older rows read handles %q and %q; want two distinct handles", one.Handle, two.Handle)
-	}
-	if got, err := s.GetByHandle(ctx, one.Handle); err != nil || got.Subject != "u1" || got.Handle != one.Handle {
-		t.Fatalf("GetByHandle(backfilled) = %+v, %v; want k-one's session", got, err)
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE tesseraSessions SET handle = ? WHERE handle = ?`, one.Handle, two.Handle); err == nil {
-		t.Fatal("two rows took one handle: the unique index is missing")
 	}
 }
 

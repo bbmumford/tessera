@@ -7,7 +7,6 @@ package tessera
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
@@ -62,58 +61,5 @@ func TestNativeIsStoredAtCreationAndKeptByRotate(t *testing.T) {
 	got, err := store.Get(ctx, rotated)
 	if err != nil || !got.Native {
 		t.Fatalf("after Rotate: Native = %v, %v; want true", got != nil && got.Native, err)
-	}
-}
-
-// InitSchema over a tesseraSessions table holding secondFactor but not
-// native adds native, a row already there reads as not native, and a second
-// InitSchema leaves the table as it is.
-func TestInitSchemaAddsNativeToAnOlderTable(t *testing.T) {
-	ctx := context.Background()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	if _, err := db.ExecContext(ctx, `CREATE TABLE tesseraSessions (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		sessionKey TEXT UNIQUE NOT NULL,
-		subject TEXT NOT NULL,
-		partition TEXT NOT NULL CHECK (partition <> ''),
-		audienceRoot TEXT NOT NULL DEFAULT '',
-		provider TEXT NOT NULL DEFAULT '',
-		issuedAt INTEGER NOT NULL DEFAULT 0,
-		expiresAt INTEGER,
-		lastUsedAt INTEGER NOT NULL DEFAULT 0,
-		browser TEXT NOT NULL DEFAULT '',
-		deviceType TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		allowedApps TEXT NOT NULL DEFAULT '[]',
-		allowedProviders TEXT NOT NULL DEFAULT '[]',
-		requireMfa INTEGER NOT NULL DEFAULT 0,
-		secondFactor INTEGER NOT NULL DEFAULT 0
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO tesseraSessions (sessionKey, subject, partition, secondFactor) VALUES ('k-old', 'u1', 'acme', 1)`); err != nil {
-		t.Fatal(err)
-	}
-	s := keyedSQLStore(t, db)
-	for i := 0; i < 2; i++ {
-		if err := s.InitSchema(ctx); err != nil {
-			t.Fatalf("InitSchema #%d: %v", i+1, err)
-		}
-	}
-	got, err := s.Get(ctx, "k-old")
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if got.Native || !got.SecondFactor {
-		t.Fatalf("a row from before the column reads Native %v, SecondFactor %v; want false, true", got.Native, got.SecondFactor)
 	}
 }

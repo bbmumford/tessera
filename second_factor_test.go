@@ -7,7 +7,6 @@ package tessera
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
@@ -57,57 +56,5 @@ func TestSecondFactorIsStoredAtCreationAndKeptByRotate(t *testing.T) {
 	got, err := store.Get(ctx, rotated)
 	if err != nil || !got.SecondFactor {
 		t.Fatalf("after Rotate: SecondFactor = %v, %v; want true", got != nil && got.SecondFactor, err)
-	}
-}
-
-// InitSchema over a tesseraSessions table created without secondFactor adds
-// the column, rows already there read as minted without a second factor, and a
-// second InitSchema leaves the table as it is.
-func TestInitSchemaAddsSecondFactorToAnOlderTable(t *testing.T) {
-	ctx := context.Background()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	if _, err := db.ExecContext(ctx, `CREATE TABLE tesseraSessions (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		sessionKey TEXT UNIQUE NOT NULL,
-		subject TEXT NOT NULL,
-		partition TEXT NOT NULL CHECK (partition <> ''),
-		audienceRoot TEXT NOT NULL DEFAULT '',
-		provider TEXT NOT NULL DEFAULT '',
-		issuedAt INTEGER NOT NULL DEFAULT 0,
-		expiresAt INTEGER,
-		lastUsedAt INTEGER NOT NULL DEFAULT 0,
-		browser TEXT NOT NULL DEFAULT '',
-		deviceType TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		allowedApps TEXT NOT NULL DEFAULT '[]',
-		allowedProviders TEXT NOT NULL DEFAULT '[]',
-		requireMfa INTEGER NOT NULL DEFAULT 0
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO tesseraSessions (sessionKey, subject, partition) VALUES ('k-old', 'u1', 'acme')`); err != nil {
-		t.Fatal(err)
-	}
-	s := keyedSQLStore(t, db)
-	for i := 0; i < 2; i++ {
-		if err := s.InitSchema(ctx); err != nil {
-			t.Fatalf("InitSchema #%d: %v", i+1, err)
-		}
-	}
-	got, err := s.Get(ctx, "k-old")
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if got.SecondFactor {
-		t.Fatal("a row from before the column reads as minted with a second factor")
 	}
 }

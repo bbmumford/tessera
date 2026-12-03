@@ -7,7 +7,6 @@ package tessera
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 )
 
@@ -47,63 +46,5 @@ func TestEverySessionHoldsItsOwnProofSecretReplacedAtRotation(t *testing.T) {
 				t.Fatalf("rotation by handle kept secret %q", sh.ProofSecret)
 			}
 		})
-	}
-}
-
-// A table created before proof secrets gains the column, and every row already
-// there is given its own secret, so its session proves a change without signing
-// in again.
-func TestInitSchemaGivesEveryOlderRowAProofSecret(t *testing.T) {
-	ctx := context.Background()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	if _, err := db.ExecContext(ctx, `CREATE TABLE tesseraSessions (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		sessionKey TEXT UNIQUE NOT NULL,
-		subject TEXT NOT NULL,
-		partition TEXT NOT NULL CHECK (partition <> ''),
-		audienceRoot TEXT NOT NULL DEFAULT '',
-		provider TEXT NOT NULL DEFAULT '',
-		issuedAt INTEGER NOT NULL DEFAULT 0,
-		expiresAt INTEGER,
-		lastUsedAt INTEGER NOT NULL DEFAULT 0,
-		browser TEXT NOT NULL DEFAULT '',
-		deviceType TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		allowedApps TEXT NOT NULL DEFAULT '[]',
-		allowedProviders TEXT NOT NULL DEFAULT '[]',
-		requireMfa INTEGER NOT NULL DEFAULT 0,
-		secondFactor INTEGER NOT NULL DEFAULT 0,
-		native INTEGER NOT NULL DEFAULT 0,
-		handle TEXT
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"k-one", "k-two"} {
-		if _, err := db.ExecContext(ctx, `INSERT INTO tesseraSessions (sessionKey, subject, partition) VALUES (?, 'u1', 'acme')`, k); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s := keyedSQLStore(t, db)
-	for i := 0; i < 2; i++ {
-		if err := s.InitSchema(ctx); err != nil {
-			t.Fatalf("InitSchema #%d: %v", i+1, err)
-		}
-	}
-	one, err := s.Get(ctx, "k-one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	two, _ := s.Get(ctx, "k-two")
-	if one.ProofSecret == "" || two.ProofSecret == "" || one.ProofSecret == two.ProofSecret {
-		t.Fatalf("older rows read secrets %q and %q; want two distinct secrets", one.ProofSecret, two.ProofSecret)
 	}
 }

@@ -20,7 +20,7 @@ import (
 // capitals; one trailing capital is a one-letter final word.
 var ruleName = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+)*[A-Z]?$`)
 
-// The sessions table and its indexes are declared in that one spelling, the columns InitSchema adds to an older table included.
+// The sessions table, its columns and its indexes are declared in that one spelling.
 func TestTheSchemaDeclaresOnlyRuleNames(t *testing.T) {
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
